@@ -1,4 +1,4 @@
-"""Validate and save Marketplace switch batches with Core stopped for writes."""
+"""Validate and save switch batches while Marketplace is inactive."""
 
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
@@ -132,7 +132,7 @@ def prepare_switch(config, selections, load_catalog):
 
     original, repository_store = read_store(config, STORE_KEY)
     records = repository_records(repository_store)
-    discovery = group_integrations(config, records.values(), selections)
+    discovery = group_integrations(config, records, selections)
     groups = {group.domain: group for group in discovery.groups}
     selected = {domain: {} for domain in selections}
     for repo_id, record in records.items():

@@ -1,10 +1,12 @@
 """Use the Home Assistant WebSocket API for Marketplace operations."""
 
 from contextlib import contextmanager, nullcontext
+from dataclasses import dataclass
 import json
 import os
 from socket import create_connection
 
+from marketplace_repair.i18n import UserError, message
 from repair import unique_keys
 
 
@@ -57,6 +59,9 @@ def core_socket(url, token, *, address=None):
     try:
         connection = create_connection(address, timeout=5) if address else nullcontext()
         with connection as raw:
+            if raw is not None:
+                # The TCP connection deadline must not carry over to WebSocket reads.
+                raw.settimeout(None)
             with connect(
                 url, sock=raw, proxy=None, open_timeout=5, close_timeout=2,
                 max_size=16 * 1024 * 1024,
@@ -90,12 +95,81 @@ def integration_catalog(socket, request_id):
     return catalog
 
 
-def marketplace_catalog():
-    """Return integration summaries after Marketplace finishes initializing."""
+def supervisor_core_socket():
+    """Open the app's authenticated Core connection through Supervisor."""
     token = os.environ.get("SUPERVISOR_TOKEN")
     if not token:
         raise ValueError("The Supervisor token is unavailable. Restart the repair app.")
-    with core_socket("ws://supervisor/core/websocket", token) as socket:
+    return core_socket("ws://supervisor/core/websocket", token)
+
+
+@dataclass(frozen=True)
+class MarketplaceEntry:
+    entry_id: str
+    state: str
+    disabled_by: str | None
+
+    @property
+    def is_running(self):
+        return self.state == "loaded" and self.disabled_by is None
+
+
+def get_marketplace_entry(socket, request_id):
+    entries = request(socket, request_id, "config_entries/get", domain="marketplace")
+    if not isinstance(entries, list) or len(entries) != 1 or not isinstance(entries[0], dict):
+        raise ValueError("Home Assistant did not return a single Marketplace configuration entry.")
+    entry = entries[0]
+    entry_id, state, disabled_by = entry.get("entry_id"), entry.get("state"), entry.get("disabled_by")
+    if (
+        entry.get("domain") != "marketplace" or not isinstance(entry_id, str)
+        or not 0 < len(entry_id) <= 128 or not entry_id.isprintable() or entry_id != entry_id.strip()
+        or not isinstance(state, str) or "disabled_by" not in entry
+        or (disabled_by is not None and not isinstance(disabled_by, str))
+    ):
+        raise ValueError("Home Assistant returned an invalid Marketplace configuration entry.")
+    return MarketplaceEntry(entry_id, state, disabled_by)
+
+
+def active_marketplace_entry():
+    with supervisor_core_socket() as socket:
+        entry = get_marketplace_entry(socket, 1)
+    if not entry.is_running:
+        raise ValueError("Enable Marketplace and wait for it to finish loading before applying changes.")
+    return entry.entry_id
+
+
+def set_marketplace_enabled(entry_id, *, enabled):
+    """Wait for Home Assistant to unload or load the same Marketplace entry."""
+    action = "enable" if enabled else "disable"
+    disabled_by = None if enabled else "user"
+    with supervisor_core_socket() as socket:
+        current = get_marketplace_entry(socket, 1)
+        if current.entry_id != entry_id:
+            raise ValueError("The Marketplace configuration entry changed. Check it in Home Assistant.")
+        if enabled and current.is_running:
+            return
+        if (enabled and current.disabled_by not in (None, "user")) or (not enabled and not current.is_running):
+            raise ValueError("Marketplace changed state. Check it in Home Assistant.")
+        try:
+            result = request(socket, 2, "config_entries/disable", timeout=180, entry_id=entry_id, disabled_by=disabled_by)
+        except CommandRejected as error:
+            raise UserError("Home Assistant rejected the request to {action} Marketplace.", action=message(action)) from error
+        if not isinstance(result, dict) or type(result.get("require_restart")) is not bool:
+            raise ValueError("Home Assistant returned an invalid Marketplace lifecycle response.")
+        if result["require_restart"]:
+            raise UserError("Home Assistant could not {action} Marketplace without restarting Core.", action=message(action))
+        current = get_marketplace_entry(socket, 3)
+        expected_state = "loaded" if enabled else "not_loaded"
+        if current != MarketplaceEntry(entry_id, expected_state, disabled_by):
+            raise ValueError(
+                "Home Assistant did not confirm that Marketplace finished loading." if enabled else
+                "Home Assistant did not confirm that Marketplace finished unloading."
+            )
+
+
+def marketplace_catalog():
+    """Return integration summaries after Marketplace finishes initializing."""
+    with supervisor_core_socket() as socket:
         marketplace_info(socket, 1)
         catalog = integration_catalog(socket, 2)
     # Default repositories are marked only once the integration catalog is loaded.

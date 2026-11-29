@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+from tempfile import NamedTemporaryFile
 from threading import Lock, Thread
 from time import monotonic
 from types import SimpleNamespace
@@ -21,7 +22,7 @@ from urllib.error import HTTPError
 from urllib.parse import parse_qs
 from urllib.request import ProxyHandler, Request, build_opener
 
-from marketplace_repair.catalog import marketplace_catalog
+from marketplace_repair.catalog import active_marketplace_entry, marketplace_catalog, set_marketplace_enabled
 from marketplace_repair.discovery import Status, discover_integrations, read_store
 from marketplace_repair.i18n import (
     LANGUAGE_COOKIE, LANGUAGES, UserError, html_text, localize, message, preferred_language,
@@ -29,12 +30,15 @@ from marketplace_repair.i18n import (
 from marketplace_repair.installation import (
     INGRESS_PATH, authorized_install, begin_authorization, core_endpoint, install_socket, install_targets,
 )
-from marketplace_repair.switch import MAX_SWITCH_DOMAINS, SwitchPlan, prepare_switch, save_switch, switch_lock
+from marketplace_repair.switch import (
+    MAX_SWITCH_DOMAINS, REPOSITORY_ID, SwitchPlan, prepare_switch, save_switch, switch_lock,
+)
 from repair import ALARM_DOT_COM_REPOS, INTEGRATION_DOMAIN, REPOSITORY_NAME, STORE_KEY, read_repair, write_repair
 
 INGRESS_PEER = "172.30.32.2"
 CONFIG = Path("/homeassistant")
 RECOVERY_FILE = Path("/data/core-restart-pending")
+MARKETPLACE_RECOVERY_FILE = Path("/data/marketplace-resume-pending")
 STATE_LOCK = Lock()
 SWITCH_BODY_LIMIT = 64 * 1024
 SWITCH_FIELD_LIMIT = 128
@@ -167,33 +171,67 @@ def inspect_repair(old_repo, new_repo):
     return Plan(old_repo, new_repo, domain, installed), storage, original, updated
 
 
-def save_and_start_switch(plan, catalog):
-    RECOVERY_FILE.touch(exist_ok=False)
+def require_no_pending_recovery():
+    if RECOVERY_FILE.exists():
+        raise ValueError("A Core restart is pending. Restart the repair app before continuing.")
+    if MARKETPLACE_RECOVERY_FILE.exists():
+        raise ValueError("Marketplace recovery is pending. Restart the repair app before continuing.")
+
+
+def restore_marketplace():
+    entry_id = MARKETPLACE_RECOVERY_FILE.read_text(encoding="utf-8")
+    set_marketplace_enabled(entry_id, enabled=True)
+    MARKETPLACE_RECOVERY_FILE.unlink()
+
+
+def edit_marketplace_storage(edit, report_progress, failure_notice):
+    """Write Marketplace metadata with its config entry unloaded and Core running."""
+    entry_id = active_marketplace_entry()
+    # Persist the original entry ID before requesting any change to its state.
+    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=MARKETPLACE_RECOVERY_FILE.parent) as marker:
+        marker.write(entry_id)
+        marker.flush()
+        os.fsync(marker.fileno())
+        os.link(marker.name, MARKETPLACE_RECOVERY_FILE)
     notices = []
     saved = False
     try:
-        # Supervisor's foreground stop waits for the Core container to stop.
-        supervisor("stop")
-        current, edits, _ = prepare_switch(CONFIG, plan.selections, lambda: catalog)
-        if current != plan:
-            raise ValueError("Selected integrations changed during shutdown. Preview the switch again.")
-        backups = save_switch(edits)
-        backup_names = ", ".join(backup.name for backup in backups)
-        notices.append(message("Switch preparation complete for {count}.", count=integration_count(len(plan.changes))))
-        notices.append(message("Backups saved as {names}.", names=backup_names))
-        if any(change.keep_custom for change in plan.changes):
-            notices.append("The app saved the previewed custom repository registrations.")
+        report_progress("Pausing Marketplace to update its metadata.")
+        set_marketplace_enabled(entry_id, enabled=False)
+        notices.extend(edit())
         saved = True
     except (OSError, ValueError) as error:
-        notices = ["Switch stopped.", error]
+        notices.extend((failure_notice, error))
     finally:
         try:
-            supervisor("start")
-            RECOVERY_FILE.unlink()
+            report_progress("Starting Marketplace again.")
+            restore_marketplace()
         except (OSError, ValueError) as error:
             saved = False
-            notices.extend(("Core restart is pending. Restart the repair app to retry.", error))
+            notices.extend(("Marketplace could not be started again. Restart the repair app to retry.", error))
     return notices, saved
+
+
+def save_switch_plan(plan, catalog):
+    current, edits, _ = prepare_switch(CONFIG, plan.selections, lambda: catalog)
+    if current != plan:
+        raise ValueError("Selected integrations changed while Marketplace was stopping. Preview the switch again.")
+    backups = save_switch(edits)
+    notices = [
+        message("Switch preparation complete for {count}.", count=integration_count(len(plan.changes))),
+        message("Backups saved as {names}.", names=", ".join(backup.name for backup in backups)),
+    ]
+    if any(change.keep_custom for change in plan.changes):
+        notices.append("The app saved the previewed custom repository registrations.")
+    return notices
+
+
+def save_manual_repair(plan):
+    current, storage, original, updated = inspect_repair(plan.old_repo, plan.new_repo)
+    if current != plan or updated is None:
+        raise ValueError("The conflict changed while Marketplace was stopping. Preview it again.")
+    backup = write_repair(storage, original, updated)
+    return ["Repair complete.", message("Backup saved as {name}.", name=backup.name)]
 
 
 def restart_after_install():
@@ -211,16 +249,17 @@ def restart_after_install():
 
 def apply_integration_switch(plan, authorization, code, report_progress):
     with switch_lock(CONFIG):
+        require_no_pending_recovery()
         report_progress("Checking the preview against Marketplace.")
         current, _, catalog = prepare_switch(CONFIG, plan.selections, marketplace_catalog)
         if current != plan:
             raise ValueError("Selected integrations changed after the preview. Preview the switch again.")
+        edit = partial(save_switch_plan, plan, catalog)
         if authorization is None:
-            report_progress("Preparing the switch and restarting Core.")
-            notices, ready = save_and_start_switch(plan, catalog)
+            notices, ready = edit_marketplace_storage(edit, report_progress, "Switch stopped.")
             if not ready:
                 return notices
-            notices.extend(marketplace_next_step(change.next_step, change.target) for change in plan.changes)
+            notices.extend(manual_switch_next_step(change) for change in plan.changes)
             notices.append("If a custom repository is missing, use Add from link in Marketplace.")
             return notices
 
@@ -228,22 +267,14 @@ def apply_integration_switch(plan, authorization, code, report_progress):
         endpoint = core_endpoint(supervisor("info", method="GET"), authorization.origin)
         needs_restart = False
         with authorized_install(endpoint, authorization, code) as session:
-            # Verify admission before changing any storage or stopping Core.
+            # Verify admission while Marketplace is still running.
             with install_socket(endpoint, session.token, authorization.user_id):
                 pass
-            report_progress("Preparing the switch and restarting Core.")
-            notices, ready = save_and_start_switch(plan, catalog)
+            notices, ready = edit_marketplace_storage(edit, report_progress, "Switch stopped.")
             if ready:
                 report_progress("Waiting for Marketplace to install the selected versions.")
-                # Supervisor may assign a different container address on startup.
-                try:
-                    endpoint = core_endpoint(supervisor("info", method="GET"), authorization.origin)
-                except (OSError, ValueError) as error:
-                    notices.extend(("Could not locate Core after startup. Complete the installation in Marketplace.", error))
-                else:
-                    session.endpoint = endpoint
-                    notes, needs_restart = install_targets(endpoint, session.token, authorization.user_id, plan.changes)
-                    notices.extend(notes)
+                notes, needs_restart = install_targets(endpoint, session.token, authorization.user_id, plan.changes)
+                notices.extend(notes)
         if not session.revoked:
             notices.append("The temporary Home Assistant authorization could not be revoked. Check your profile's refresh tokens.")
         if needs_restart:
@@ -256,6 +287,15 @@ def marketplace_next_step(action, target):
     return message(
         "In Marketplace, choose {action} for {target} to download and install its files.",
         action=message(action), target=target,
+    )
+
+
+def manual_switch_next_step(change):
+    if change.target_installed:
+        return marketplace_next_step(change.next_step, change.target)
+    return message(
+        "For {domain}, open one of the repositories in the list below and choose Install in Marketplace.",
+        domain=change.domain,
     )
 
 
@@ -283,6 +323,20 @@ class AppState:
         else:
             self.notice = "Core was started after an interrupted repair. Preview the repair again to check its status."
 
+    def resume_marketplace(self):
+        """Re-enable the Marketplace entry if the last repair was interrupted."""
+        if not MARKETPLACE_RECOVERY_FILE.exists():
+            return
+        try:
+            with switch_lock(CONFIG):
+                if not MARKETPLACE_RECOVERY_FILE.exists():
+                    return
+                restore_marketplace()
+        except (OSError, ValueError) as error:
+            self.notice = ("Marketplace could not be started again. Restart the repair app to retry.", error)
+        else:
+            self.notice = "Marketplace was started after an interrupted repair. Preview the repair again to check its status."
+
     def clear_preview(self):
         self.pending = self.preview_id = self.authorization = None
 
@@ -298,26 +352,16 @@ class AppState:
                 notices = apply_integration_switch(plan, authorization, code, self.report_progress)
                 return
             with switch_lock(CONFIG):
+                require_no_pending_recovery()
                 current, _, _, updated = inspect_repair(plan.old_repo, plan.new_repo)
                 if current != plan or updated is None:
                     raise ValueError("The conflict changed after the preview. Preview it again.")
-                # A restarted app can bring Core back if this process is interrupted.
-                RECOVERY_FILE.touch(exist_ok=False)
-                try:
-                    supervisor("stop")
-                    current, storage, original, updated = inspect_repair(plan.old_repo, plan.new_repo)
-                    if current != plan or updated is None:
-                        raise ValueError("The conflict changed during shutdown. Preview it again.")
-                    backup = write_repair(storage, original, updated)
-                    notices = [
-                        "Repair complete.",
+                notices, ready = edit_marketplace_storage(partial(save_manual_repair, plan), self.report_progress, "Repair stopped.")
+                if ready:
+                    notices.extend((
                         marketplace_next_step(plan.next_step, plan.new_repo),
                         "If a custom repository is missing, use Add from link in Marketplace.",
-                        message("Backup saved as {name}.", name=backup.name),
-                    ]
-                finally:
-                    supervisor("start")
-                    RECOVERY_FILE.unlink()
+                    ))
         except (OSError, ValueError) as error:
             stopped = "Switch stopped." if isinstance(plan, SwitchPlan) else "Repair stopped."
             if not notices:
@@ -337,6 +381,13 @@ STATE = AppState()
 
 def metadata(value, t):
     return f"<code>{escape(value)}</code>" if value is not None else t("Not available")
+
+
+def marketplace_link(repo_id, label, *, accessible_label=None):
+    if not REPOSITORY_ID.fullmatch(repo_id):
+        return ""
+    aria = f' aria-label="{accessible_label}"' if accessible_label else ""
+    return f'<a href="/marketplace/repository/{repo_id}" target="_blank" rel="noopener noreferrer"{aria}>{label}</a>'
 
 
 def integration_count(count):
@@ -389,6 +440,9 @@ def discovery_panel(config, token, language, t):
             eligibility = "Requires an explicit choice"
         elif group.can_switch:
             eligibility = "Eligible"
+        next_step = ""
+        if group.status is Status.OWNERSHIP_MISSING:
+            next_step = f'<p>{t("Choose one of the repositories below and select Install in Marketplace.")}</p>'
         content += f"""
         <section class="integration-group">
           <h3>{title}</h3>
@@ -398,6 +452,7 @@ def discovery_panel(config, token, language, t):
           {t("Manifest version: {value}", value=metadata(group.files.manifest_version, t))}<br>
           {t("Ownership conflict: {value}", value=t(conflict_labels[group.ownership_conflict]))}<br>
           {t("Switch eligibility: {value}", value=t(eligibility))}</p>
+          {next_step}
           <ul>"""
         field = f"target.{escape(group.domain)}"
         for repository in group.repositories:
@@ -413,6 +468,12 @@ def discovery_panel(config, token, language, t):
                     f'<label class="repository-choice"><input type="radio" name="{field}" '
                     f'value="{value}"{checked}> {details}</label>'
                 )
+            link = marketplace_link(
+                repository.repo_id, t("Open in Marketplace"),
+                accessible_label=t("Open {repository} in Marketplace", repository=escape(repository.name)),
+            )
+            if link:
+                details += f'<span class="repository-details">{link}</span>'
             content += f"<li>{details}</li>"
         if group.status is Status.OWNERSHIP_CONFLICT:
             content += f"""
@@ -441,9 +502,15 @@ def confirmation_form(token, preview_id, label, t, *, automatic=False):
     if automatic:
         option = f"""
             <input type="hidden" name="browser_location" id="browser-location">
-            <label><input type="checkbox" name="automatic" value="yes">
-              {t("After switching, download and install the target versions with Marketplace")}</label>
-            <p>{t("Sign-in opens in a separate tab. If the installed files require a restart, Core restarts once more after Marketplace completes the batch.")}</p>"""
+            <fieldset>
+              <legend>{t("Installation after switching")}</legend>
+              <label><input type="checkbox" name="automatic" value="yes" aria-describedby="install-mode-help">
+                {t("Automatically install the selected repositories after switching")}</label>
+              <div id="install-mode-help">
+                <p>{t("If unchecked, use the Marketplace links in the results to finish manually.")}</p>
+                <p>{t("If checked, sign in to Home Assistant in a new tab. Core restarts only if Marketplace reports that the installed integrations require it.")}</p>
+              </div>
+            </fieldset>"""
     return f"""
           <form method="post">
             {token}
@@ -470,12 +537,23 @@ def switch_preview(plan, preview_id, token, t):
                 for repo_id, name in change.keep_custom
             )
             registration_note = t(
-                "Add {names} to {file}'s {key} list so they remain available after restart.",
+                "Add {names} to {file}'s {key} list so Marketplace keeps them available.",
                 names=repositories, file="<code>marketplace.common</code>", key="<code>custom_repositories</code>",
             )
             registration = f"<p>{registration_note}</p>"
-        target = metadata(change.target, t)
+        name = metadata(change.target, t)
+        target = marketplace_link(change.target_id, name) or name
         action = f"<strong>{t(change.next_step)}</strong>"
+        if change.target_installed:
+            manual = t(
+                "For manual installation, {target} stays registered as installed. Open it in Marketplace and choose {action}.",
+                target=target, action=action,
+            )
+        else:
+            manual = t(
+                "For manual installation, no repository will be registered as installed. Choose one in Marketplace and select {action}.",
+                action=action,
+            )
         fields = t(
             "{first} and {second}", first="<code>installed</code>, <code>installed_commit</code>",
             second="<code>version_installed</code>",
@@ -487,14 +565,14 @@ def switch_preview(plan, preview_id, token, t):
             {t("Target repository: {target}.", target=target)}</p>
             <p>{t("Clear {fields} for {repositories}.", fields=fields, repositories=releases)}</p>
             {registration}
-            <p>{t("For manual installation, after Core restarts choose {action} for {target} in Marketplace to download and install its files.", action=action, target=target)}</p>
+            <p>{manual}</p>
           </section>"""
     return f"""
         <section class="panel">
           <h2>{t("Review the repository switch")}</h2>
           <p>{t("{count} integration selected" if len(plan.changes) == 1 else "{count} integrations selected", count=len(plan.changes))}</p>
           {details}
-          <p>{t("Integration files, configuration, and registries stay in place. Home Assistant Core will stop and start once for the whole batch.")}
+          <p>{t("The app pauses and resumes Marketplace once for the batch. Integration files and settings stay in place.")}
           {t("The app will save timestamped backups of {files}.", files=backups)}</p>
           <p>{missing_custom_help(t)}</p>
           {confirmation_form(token, preview_id, "Apply changes", t, automatic=True)}
@@ -541,7 +619,7 @@ def page(*, notice="", preview=None, preview_id=None, authorization=None, busy=F
     if busy:
         content += f"""
         <p id="repair-progress" class="panel notice" role="status">{escape(localize(notice or "Repair in progress.", language))}</p>
-        <p>{t("This page checks for the result as Home Assistant reconnects.")}</p>
+        <p>{t("This page checks for the result automatically.")}</p>
         <a class="button" href="./">{t("Check result")}</a>"""
     elif authorization is not None:
         content += f"""
@@ -565,10 +643,10 @@ def page(*, notice="", preview=None, preview_id=None, authorization=None, busy=F
           <h2>{t("Review the repair")}</h2>
           <p>{t("Integration {domain}", domain=metadata(preview.domain, t))}</p>
           <p>{t("Clear the ownership claim from {old}.", old=metadata(preview.old_repo, t))}
-          {t("When Home Assistant is back online, choose {action} for {target} in Marketplace to download and install its files.", action=action, target=metadata(preview.new_repo, t))}
+          {t("When Marketplace is ready, choose {action} for {target} to download and install its files.", action=action, target=metadata(preview.new_repo, t))}
           {missing_custom_help(t)}</p>
-          <p>{t("Home Assistant will briefly go offline. The repair saves a copy of Marketplace's metadata before changing it.")}</p>
-          {confirmation_form(token, preview_id, "Repair and restart Home Assistant", t)}
+          <p>{t("The app pauses Marketplace and backs up its metadata before making changes.")}</p>
+          {confirmation_form(token, preview_id, "Apply repair", t)}
         </section>"""
     else:
         content += discovery_panel(CONFIG, token, language, t)
@@ -845,7 +923,7 @@ class Handler(BaseHTTPRequestHandler):
                     STATE.authorization = authorization
                     self.show(authorization=authorization, preview_id=STATE.preview_id)
                     return
-                # The worker continues after the browser loses its connection to Core.
+                # Let the worker finish independently of the browser connection.
                 self.queue_repair()
                 self.show(202, notice=STATE.notice, busy=True)
                 return
@@ -853,8 +931,7 @@ class Handler(BaseHTTPRequestHandler):
             if action == "switch":
                 STATE.clear_preview()
                 try:
-                    if RECOVERY_FILE.exists():
-                        raise ValueError("A Core restart is pending. Restart the repair app before continuing.")
+                    require_no_pending_recovery()
                     plan, _, _ = prepare_switch(CONFIG, switch_selections(form), marketplace_catalog)
                 except (OSError, ValueError) as error:
                     self.show(400, notice=error)
@@ -876,8 +953,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             STATE.clear_preview()
             try:
-                if RECOVERY_FILE.exists():
-                    raise ValueError("A Core restart is pending. Restart the repair app before continuing.")
+                require_no_pending_recovery()
                 plan, _, _, updated = inspect_repair(old_repo, new_repo)
             except (OSError, ValueError) as error:
                 self.show(400, notice=error)
@@ -898,6 +974,7 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     STATE.resume_core()
+    STATE.resume_marketplace()
     with ThreadingHTTPServer(("0.0.0.0", 8099), Handler) as server:
         print("Marketplace Repository Repair is ready.")
         server.serve_forever()

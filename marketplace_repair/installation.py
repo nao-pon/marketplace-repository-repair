@@ -1,4 +1,4 @@
-"""Authorize a Marketplace installation and run it after Core starts."""
+"""Authorize a Marketplace installation and run it after Marketplace resumes."""
 
 from base64 import urlsafe_b64encode
 from contextlib import ExitStack, contextmanager
@@ -248,7 +248,7 @@ def install_targets(endpoint, token, user_id, changes):
             for request_id, change in enumerate(changes, start=4):
                 row = catalog.get(change.target_id, {})
                 if not matching_target(row, change):
-                    notes[change.target] = "Target unavailable after restart. Check its listing in Marketplace."
+                    notes[change.target] = "Target unavailable after Marketplace resumed. Check its listing in Marketplace."
                     continue
                 if any(domain == change.domain and repo_id != change.target_id for domain, repo_id in owners):
                     notes[change.target] = "Another repository owns this domain. Review the switch in Marketplace."

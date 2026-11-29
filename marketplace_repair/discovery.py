@@ -22,6 +22,7 @@ class Status(Enum):
 
 @dataclass(frozen=True)
 class Repository:
+    repo_id: str
     name: str
     installed: bool | None
     version: str | None
@@ -149,15 +150,15 @@ def inspect_files(config, domain):
 def discover_integrations(config):
     """Return same-domain integration groups with installed metadata or local files."""
     _, store = read_store(config, STORE_KEY)
-    return group_integrations(config, repository_records(store).values())
+    return group_integrations(config, repository_records(store))
 
 
 def group_integrations(config, records, domains=None):
     """Classify validated repository records using their local integration files."""
-    names = Counter(record["full_name"].casefold() for record in records)
+    names = Counter(record["full_name"].casefold() for record in records.values())
     by_domain = defaultdict(list)
     invalid_domain_count = 0
-    for record in records:
+    for repo_id, record in records.items():
         if record.get("category") != "integration":
             continue
         domain = record.get("domain")
@@ -168,7 +169,7 @@ def group_integrations(config, records, domains=None):
             continue
         installed = record.get("installed", False)
         by_domain[domain].append(Repository(
-            record["full_name"],
+            repo_id, record["full_name"],
             installed if type(installed) is bool else None,
             optional_text(record.get("version_installed")),
             optional_text(record.get("installed_commit")),

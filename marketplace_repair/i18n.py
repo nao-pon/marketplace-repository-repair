@@ -33,6 +33,10 @@ JA = {
     "Ready to switch": "切り替え可能",
     "Ownership conflict": "所有権の競合",
     "Ownership missing": "所有者の登録なし",
+    "Choose one of the repositories below and select Install in Marketplace.":
+        "以下から使いたいリポジトリを1つ開き、Marketplace で「インストール」を選んでください。",
+    "Open in Marketplace": "Marketplace で開く",
+    "Open {repository} in Marketplace": "Marketplace で {repository} を開く",
     "Missing integration files": "統合ファイルが見つかりません",
     "Insufficient metadata": "判断に必要な情報が不足",
     "Integration directory: {value}": "統合ディレクトリ：{value}",
@@ -56,14 +60,16 @@ JA = {
     "Target repository: {target}.": "切り替え先：{target}",
     "Clear {fields} for {repositories}.":
         "{repositories} の {fields} を解除します。",
-    "Add {names} to {file}'s {key} list so they remain available after restart.":
-        "再起動後も候補に残るように、{names} を {file} の {key} に追加します。",
+    "Add {names} to {file}'s {key} list so Marketplace keeps them available.":
+        "Marketplace で引き続き使えるように、{names} を {file} の {key} に追加します。",
     "{name} (ID {id})": "{name}（ID {id}）",
     "{first} and {second}": "{first} と {second}",
-    "For manual installation, after Core restarts choose {action} for {target} in Marketplace to download and install its files.":
-        "手動で取得する場合は、Core の再起動後に Marketplace で {target} の {action} を選択します。",
-    "Integration files, configuration, and registries stay in place. Home Assistant Core will stop and start once for the whole batch.":
-        "統合ファイル、設定、レジストリは保持されます。一括処理で Home Assistant Core を1回停止・起動します。",
+    "For manual installation, {target} stays registered as installed. Open it in Marketplace and choose {action}.":
+        "手動で進める場合、{target} はインストール済みの登録が残ります。Marketplace で開いて {action} を選んでください。",
+    "For manual installation, no repository will be registered as installed. Choose one in Marketplace and select {action}.":
+        "手動で進める場合は、すべての候補が Marketplace で未インストール扱いになります。使いたいリポジトリを1つ選び、{action} を押してください。",
+    "The app pauses and resumes Marketplace once for the batch. Integration files and settings stay in place.":
+        "一括処理で Marketplace を1回停止・再開します。対象の統合ファイルと設定は保持されます。",
     "The app will save timestamped backups of {files}.": "{files} の日時付きバックアップを保存します。",
     "If a custom repository is missing, use {action} in Marketplace.":
         "カスタムリポジトリが見つからない場合は、Marketplace の {action} を使ってください。",
@@ -72,16 +78,18 @@ JA = {
     "Install": "インストール",
     "Update": "更新",
     "Add from link": "リンクから追加",
-    "After switching, download and install the target versions with Marketplace":
-        "切り替え後に Marketplace で対象のバージョンを取得してインストールする",
-    "Sign-in opens in a separate tab. If the installed files require a restart, Core restarts once more after Marketplace completes the batch.":
-        "ログイン画面は別タブで開きます。インストール後に再起動が必要な場合は、Marketplace の一括処理が終わってから Core をもう1回再起動します。",
+    "Installation after switching": "切り替え後のインストール",
+    "Automatically install the selected repositories after switching":
+        "切り替え後、選択したリポジトリを自動でインストールする",
+    "If unchecked, use the Marketplace links in the results to finish manually.":
+        "チェックを外したまま適用すると、結果画面のリンクから Marketplace を開き、手動でインストールまたは更新できます。",
+    "If checked, sign in to Home Assistant in a new tab. Core restarts only if Marketplace reports that the installed integrations require it.":
+        "チェックを入れると、別タブで Home Assistant にログインした後、自動で取得します。Marketplace が必要と判定した場合に限り、Core を再起動します。",
     "I made a full Home Assistant backup.": "Home Assistant の完全バックアップを作成しました。",
     "Apply changes": "変更を適用",
     "Cancel": "キャンセル",
     "Repair in progress.": "処理中です。",
-    "This page checks for the result as Home Assistant reconnects.":
-        "Home Assistant に再接続できると、この画面に結果が表示されます。",
+    "This page checks for the result automatically.": "処理が完了すると、この画面に結果が表示されます。",
     "Check result": "結果を確認",
     "Sign in to Home Assistant": "Home Assistant にログイン",
     "Use the Home Assistant administrator account that opened this app. The switch starts after authorization.":
@@ -91,11 +99,11 @@ JA = {
     "Integration {domain}": "統合：{domain}",
     "Clear the ownership claim from {old}.":
         "{old} の所有権を解除します。",
-    "When Home Assistant is back online, choose {action} for {target} in Marketplace to download and install its files.":
-        "Home Assistant の再起動後に、Marketplace で {target} の {action} を選択してファイルを取得・配置します。",
-    "Home Assistant will briefly go offline. The repair saves a copy of Marketplace's metadata before changing it.":
-        "Home Assistant が一時的にオフラインになります。変更前に Marketplace の管理情報をバックアップします。",
-    "Repair and restart Home Assistant": "修復して Home Assistant を再起動",
+    "When Marketplace is ready, choose {action} for {target} to download and install its files.":
+        "Marketplace が利用できるようになってから、{target} の {action} を選択してファイルを取得・配置します。",
+    "The app pauses Marketplace and backs up its metadata before making changes.":
+        "Marketplace を一時停止し、変更前に管理情報をバックアップします。",
+    "Apply repair": "修復を適用",
     "Use this when Marketplace says the integration folder belongs to another repository. Add the replacement to Marketplace first.":
         "Marketplace に統合フォルダの所有権エラーが表示されたときに使います。先に切り替え先を Marketplace に追加してください。",
     "If Marketplace offers {delete}, choose Cancel.": "Marketplace に {delete} が表示されたら、キャンセルを選んでください。",
@@ -106,7 +114,8 @@ JA = {
     "Preview repair": "修復をプレビュー",
     "Repair started.": "処理を開始しました。",
     "Checking the preview against Marketplace.": "プレビューの内容を Marketplace と照合しています。",
-    "Preparing the switch and restarting Core.": "切り替えを準備し、Core を再起動しています。",
+    "Pausing Marketplace to update its metadata.": "管理情報を更新するため、Marketplace を停止しています。",
+    "Starting Marketplace again.": "Marketplace を再開しています。",
     "Checking Home Assistant authorization.": "Home Assistant の認可を確認しています。",
     "Waiting for Marketplace to install the selected versions.": "Marketplace で選択したバージョンのインストールを待っています。",
     "Restarting Core to load the installed files.": "インストールしたファイルを読み込むため、Core を再起動しています。",
@@ -121,13 +130,17 @@ JA = {
     "Core restarted once to load the installed files.": "インストールしたファイルを読み込むため、Core を1回再起動しました。",
     "In Marketplace, choose {action} for {target} to download and install its files.":
         "Marketplace で {target} の「{action}」を選んでファイルを取得・配置してください。",
-    "Could not locate Core after startup. Complete the installation in Marketplace.":
-        "起動後の Core に接続できませんでした。Marketplace でインストールを完了してください。",
+    "For {domain}, open one of the repositories in the list below and choose Install in Marketplace.":
+        "{domain} は、下の一覧から使いたいリポジトリを1つ開き、Marketplace で「インストール」を選んでください。",
     "The temporary Home Assistant authorization could not be revoked. Check your profile's refresh tokens.":
         "Home Assistant の一時認可を取り消せませんでした。プロフィールのリフレッシュトークンを確認してください。",
     "Core restart failed. Restart this app to retry.": "Core の起動に失敗しました。このアプリを再起動すると再試行します。",
     "Core was started after an interrupted repair. Preview the repair again to check its status.":
         "中断された修復から Core を復旧しました。プレビューを開き直して状態を確認してください。",
+    "Marketplace was started after an interrupted repair. Preview the repair again to check its status.":
+        "中断された修復後に Marketplace を再開しました。プレビューを開き直して状態を確認してください。",
+    "Marketplace could not be started again. Restart the repair app to retry.":
+        "Marketplace を再開できませんでした。このアプリを再起動すると再試行します。",
     "Repair complete.": "修復が完了しました。",
     "Backup saved as {name}.": "バックアップを保存しました：{name}",
     "The repair ended unexpectedly. Check the app log.": "処理が予期せず終了しました。アプリのログを確認してください。",
@@ -141,26 +154,30 @@ JA = {
     "Preview the repair again and confirm you have a backup.": "プレビューをやり直し、バックアップの確認欄にチェックを入れてください。",
     "A Core restart is pending. Restart the repair app before continuing.":
         "Core の起動が保留されています。続行する前に、このアプリを再起動してください。",
+    "Marketplace recovery is pending. Restart the repair app before continuing.":
+        "Marketplace の復旧が保留されています。続行する前に、このアプリを再起動してください。",
     "No ownership change is needed. In Marketplace, choose {action} for {target} if available.":
         "所有権を変更する必要はありません。Marketplace で {target} の「{action}」が表示されていれば選択できます。",
     "Open this app through Home Assistant Ingress.": "Home Assistant の Ingress からこのアプリを開いてください。",
     "The request was invalid.": "リクエストが無効です。",
     "The requested page was not found.": "指定されたページが見つかりません。",
-    "Selected integrations changed during shutdown. Preview the switch again.":
-        "Core の停止中に対象の統合の情報が変わりました。切り替えをプレビューし直してください。",
+    "Selected integrations changed while Marketplace was stopping. Preview the switch again.":
+        "Marketplace の停止中に対象の統合の情報が変わりました。切り替えをプレビューし直してください。",
     "Selected integrations changed after the preview. Preview the switch again.":
         "プレビュー後に対象の統合の情報が変わりました。切り替えをプレビューし直してください。",
     "The conflict changed after the preview. Preview it again.": "プレビュー後に競合状態が変わりました。プレビューし直してください。",
-    "The conflict changed during shutdown. Preview it again.": "Core の停止中に競合状態が変わりました。プレビューし直してください。",
+    "The conflict changed while Marketplace was stopping. Preview it again.":
+        "Marketplace の停止中に競合状態が変わりました。プレビューし直してください。",
     "Enter each GitHub repository as owner/name.": "GitHub リポジトリを owner/name 形式で入力してください。",
     "Choose two different repositories.": "異なる2つのリポジトリを選んでください。",
     "The Supervisor token is unavailable. Restart the repair app.": "Supervisor トークンを取得できません。このアプリを再起動してください。",
     "Supervisor could not {action} Core.": "Supervisor で Core の{action}処理に失敗しました。",
     "Supervisor could not {action} Core (HTTP {code}).": "Supervisor で Core の{action}処理に失敗しました（HTTP {code}）。",
-    "stop": "停止",
     "start": "起動",
     "restart": "再起動",
     "info": "情報取得",
+    "enable": "有効化",
+    "disable": "無効化",
     "Choose a valid integration and repository.": "有効な統合とリポジトリを選んでください。",
     "Select between 1 and {limit} integrations to switch.": "切り替える統合を1件以上、{limit}件以下で選んでください。",
     "{domain} is unavailable for switching. Refresh the repository list.":
@@ -204,6 +221,21 @@ JA = {
     "Marketplace is still starting. Wait for it to open and try again.": "Marketplace は起動中です。開けるようになってから再試行してください。",
     "Core returned an unexpected Marketplace repository list.": "Core から想定外の Marketplace リポジトリ一覧が返りました。",
     "Core returned an invalid or duplicate Marketplace repository ID.": "Core から無効な ID または重複した Marketplace リポジトリ ID が返りました。",
+    "Home Assistant did not return a single Marketplace configuration entry.":
+        "Home Assistant から Marketplace の設定エントリを1件に特定できませんでした。",
+    "Home Assistant returned an invalid Marketplace configuration entry.":
+        "Home Assistant から無効な Marketplace の設定エントリが返りました。",
+    "Enable Marketplace and wait for it to finish loading before applying changes.":
+        "Marketplace を有効にし、読み込みが終わってから変更を適用してください。",
+    "The Marketplace configuration entry changed. Check it in Home Assistant.":
+        "Marketplace の設定エントリが変わりました。Home Assistant で確認してください。",
+    "Marketplace changed state. Check it in Home Assistant.": "Marketplace の状態が変わりました。Home Assistant で確認してください。",
+    "Home Assistant rejected the request to {action} Marketplace.": "Home Assistant が Marketplace の{action}を拒否しました。",
+    "Home Assistant returned an invalid Marketplace lifecycle response.": "Marketplace の状態変更に対して無効な応答が返りました。",
+    "Home Assistant could not {action} Marketplace without restarting Core.":
+        "Home Assistant が Marketplace を{action}するには Core の再起動が必要です。",
+    "Home Assistant did not confirm that Marketplace finished loading.": "Marketplace の読み込み完了を確認できませんでした。",
+    "Home Assistant did not confirm that Marketplace finished unloading.": "Marketplace の停止完了を確認できませんでした。",
     "Marketplace has no loaded integration catalog. Open Marketplace and preview again.":
         "Marketplace の統合カタログが読み込まれていません。Marketplace を開いてからプレビューし直してください。",
     "Could not identify the Home Assistant address from the browser.": "ブラウザから Home Assistant のアドレスを確認できませんでした。",
@@ -226,7 +258,8 @@ JA = {
     "This user must accept the Marketplace warning in Home Assistant first.":
         "このアカウントで、先に Home Assistant の Marketplace の警告を承認してください。",
     "Sign in with the same Home Assistant user that opened this app.": "このアプリを開いた Home Assistant アカウントでログインしてください。",
-    "Target unavailable after restart. Check its listing in Marketplace.": "再起動後に切り替え先を確認できませんでした。Marketplace で詳細を確認してください。",
+    "Target unavailable after Marketplace resumed. Check its listing in Marketplace.":
+        "Marketplace の再開後に切り替え先を確認できませんでした。Marketplace で詳細を確認してください。",
     "Another repository owns this domain. Review the switch in Marketplace.": "同じ domain を別のリポジトリが所有しています。Marketplace で切り替え内容を確認してください。",
     "Marketplace requires confirmation to replace a built-in integration. Check its listing in Marketplace.":
         "組み込み統合を置き換えるには確認が必要です。Marketplace で詳細を確認してください。",

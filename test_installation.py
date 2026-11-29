@@ -1,12 +1,14 @@
-"""Exercise Marketplace installation responses without starting a live Core."""
+"""Exercise Marketplace lifecycle and installation responses without a live Core."""
 
 from contextlib import nullcontext
 import json
+from socket import socket as tcp_socket
+import sys
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from marketplace_repair import installation
+from marketplace_repair import catalog, installation
 from marketplace_repair.i18n import localize
 
 
@@ -46,6 +48,82 @@ class Socket:
         if isinstance(message, Exception):
             raise message
         return json.dumps(message)
+
+
+class MarketplaceLifecycleTests(unittest.TestCase):
+    @staticmethod
+    def entry(state="loaded", disabled_by=None, entry_id="entry"):
+        return {"domain": "marketplace", "entry_id": entry_id, "state": state, "disabled_by": disabled_by}
+
+    def test_waits_for_config_entry_transition_and_verifies_the_result(self):
+        running = self.entry()
+        paused = self.entry("not_loaded", "user")
+        for enabled, old, new in ((False, running, paused), (True, paused, running)):
+            with self.subTest(enabled=enabled):
+                socket = Socket(result(1, [old]), result(2, {"require_restart": False}), result(3, [new]))
+                with patch.object(catalog, "supervisor_core_socket", return_value=nullcontext(socket)):
+                    catalog.set_marketplace_enabled("entry", enabled=enabled)
+                self.assertEqual(socket.sent, [
+                    {"id": 1, "type": "config_entries/get", "domain": "marketplace"},
+                    {"id": 2, "type": "config_entries/disable", "entry_id": "entry", "disabled_by": new["disabled_by"]},
+                    {"id": 3, "type": "config_entries/get", "domain": "marketplace"},
+                ])
+
+    def test_rejects_unconfirmed_pause(self):
+        for reply, after, error in (
+            (result(2, {"require_restart": True}), [], "without restarting Core"),
+            (result(2, {}), [], "invalid Marketplace lifecycle response"),
+            (result(2, {"require_restart": False}), [result(3, [self.entry("unload_in_progress", "user")])], "finished unloading"),
+            (rejection(2, "unauthorized"), [], "rejected the request"),
+        ):
+            with self.subTest(error=error):
+                socket = Socket(result(1, [self.entry()]), reply, *after)
+                with patch.object(catalog, "supervisor_core_socket", return_value=nullcontext(socket)):
+                    with self.assertRaisesRegex(ValueError, error):
+                        catalog.set_marketplace_enabled("entry", enabled=False)
+
+    def test_recovery_leaves_an_already_running_or_different_entry_alone(self):
+        for entry, error in (
+            (self.entry(), None),
+            (self.entry("not_loaded", "user", entry_id="other"), "configuration entry changed"),
+            (self.entry("not_loaded", "integration"), "changed state"),
+        ):
+            with self.subTest(entry=entry):
+                socket = Socket(result(1, [entry]))
+                with patch.object(catalog, "supervisor_core_socket", return_value=nullcontext(socket)):
+                    with self.assertRaisesRegex(ValueError, error) if error else nullcontext():
+                        catalog.set_marketplace_enabled("entry", enabled=True)
+                self.assertEqual(len(socket.sent), 1)
+
+    def test_initially_disabled_entry_is_not_a_repair_candidate(self):
+        socket = Socket(result(1, [self.entry("not_loaded", "user")]))
+        with patch.object(catalog, "supervisor_core_socket", return_value=nullcontext(socket)):
+            with self.assertRaisesRegex(ValueError, "Enable Marketplace"):
+                catalog.active_marketplace_entry()
+        self.assertEqual(len(socket.sent), 1)
+
+
+class CoreConnectionTests(unittest.TestCase):
+    def test_tcp_connect_timeout_does_not_limit_the_websocket(self):
+        endpoint = ("127.0.0.1", 8123)
+        peer = Socket({"type": "auth_required"}, {"type": "auth_ok"})
+
+        def connect(url, *, sock, **options):
+            self.assertEqual(url, "ws://home.example:8123/api/websocket")
+            self.assertIsNone(sock.gettimeout())
+            self.assertEqual(options["open_timeout"], 5)
+            return nullcontext(peer)
+
+        modules = {
+            "websockets.exceptions": SimpleNamespace(WebSocketException=OSError),
+            "websockets.sync.client": SimpleNamespace(connect=connect),
+        }
+        with tcp_socket() as raw, patch.dict(sys.modules, modules):
+            raw.settimeout(5)
+            with patch.object(catalog, "create_connection", return_value=nullcontext(raw)) as dial:
+                with catalog.core_socket("ws://home.example:8123/api/websocket", "fixture", address=endpoint):
+                    self.assertEqual(peer.sent, [{"type": "auth", "access_token": "fixture"}])
+            dial.assert_called_once_with(endpoint, timeout=5)
 
 
 class InstallationTests(unittest.TestCase):

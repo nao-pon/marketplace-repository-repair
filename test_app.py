@@ -29,6 +29,7 @@ class BrowserRepairTests(unittest.TestCase):
         self.common = self.path.with_name("marketplace.common")
         self.backup = self.path.with_name(self.path.name + ".before-repository-repair")
         self.recovery = config / "core-restart-pending"
+        self.marketplace_recovery = config / "marketplace-resume-pending"
         manifest = config / "custom_components" / "alarmdotcom" / "manifest.json"
         manifest.parent.mkdir(parents=True)
         manifest.write_text('{"domain":"alarmdotcom"}', encoding="utf-8")
@@ -51,8 +52,10 @@ class BrowserRepairTests(unittest.TestCase):
         self.custom_catalog_ids = set()
         self.patch = patch.multiple(
             app, CONFIG=config, RECOVERY_FILE=self.recovery,
+            MARKETPLACE_RECOVERY_FILE=self.marketplace_recovery,
             INGRESS_PEER="127.0.0.1", STATE=self.state, supervisor=self.supervisor,
             marketplace_catalog=self.catalog,
+            active_marketplace_entry=lambda: "marketplace-entry", set_marketplace_enabled=self.set_marketplace_enabled,
         )
         self.patch.start()
         self.addCleanup(self.patch.stop)
@@ -66,6 +69,11 @@ class BrowserRepairTests(unittest.TestCase):
 
     def supervisor(self, action):
         self.calls.append(action)
+
+    def set_marketplace_enabled(self, entry_id, *, enabled):
+        self.assertEqual(entry_id, "marketplace-entry")
+        self.assertEqual(self.marketplace_recovery.read_text(encoding="utf-8"), entry_id)
+        self.calls.append("resume-marketplace" if enabled else "pause-marketplace")
 
     def catalog(self):
         return {
@@ -246,6 +254,15 @@ class BrowserRepairTests(unittest.TestCase):
         self.assertIn("<summary>Manual repository repair</summary>", body)
         self.assertEqual(self.calls, [])
 
+    def test_discovery_links_only_use_valid_marketplace_ids(self):
+        self.document["data"]["//other.example/repository"] = self.document["data"].pop("200")
+        self.path.write_text(json.dumps(self.document), encoding="utf-8")
+        status, body = self.request()
+        self.assertEqual(status, 200)
+        self.assertIn("<code>ibasebcast/ha-alarmdotcom</code>", body)
+        links = re.findall(r'href="(/marketplace/repository/[^"]+)"', body)
+        self.assertEqual(links, ["/marketplace/repository/100"])
+
     def test_display_language_falls_back_to_browser_and_can_be_overridden(self):
         japanese = Request(self.url, headers={"Accept-Language": "fr, ja-JP;q=0.9, en;q=0.6"})
         with urlopen(japanese, timeout=2) as response:
@@ -329,6 +346,9 @@ class BrowserRepairTests(unittest.TestCase):
         self.assertIn("1 件の統合を選択中", body)
         self.assertIn("Home Assistant の完全バックアップを作成しました", body)
         self.assertIn("変更を適用", body)
+        self.assertIn("選択したリポジトリを自動でインストールする", body)
+        self.assertIn("すべての候補が Marketplace で未インストール扱いになります", body)
+        self.assertIn('href="/marketplace/repository/200"', body)
         self.assertIn(f"<code>{target}</code>", body)
 
         code, _, _ = self.raw_request(fields={
@@ -340,7 +360,8 @@ class BrowserRepairTests(unittest.TestCase):
         _, _, localized = self.raw_request("/status", **japanese)
         notice = json.loads(localized)["notice"]
         self.assertIn("1 件の統合の切り替え準備が完了しました", notice)
-        self.assertIn(f"{target} の「インストール」", notice)
+        self.assertIn("alarmdotcom は、下の一覧から使いたいリポジトリを1つ開き", notice)
+        self.assertIn("「インストール」", notice)
         self.assertIn("バックアップを保存しました", notice)
 
         status, _, body = self.raw_request("/oauth-callback?unexpected=value", **japanese)
@@ -381,7 +402,7 @@ class BrowserRepairTests(unittest.TestCase):
         self.assertEqual(actual["400"], self.document["data"]["400"])
         self.assertEqual([path.read_bytes() for path in self.backups()], [original_store])
         self.assertEqual(manifest.read_bytes(), original_manifest)
-        self.assertEqual(self.calls, ["stop", "start"])
+        self.assertEqual(self.calls, ["pause-marketplace", "resume-marketplace"])
 
     def test_single_switch_keeps_uncataloged_candidates_and_downloads_via_marketplace(self):
         self.custom_catalog_ids.update(("100", "200"))
@@ -402,8 +423,12 @@ class BrowserRepairTests(unittest.TestCase):
         self.assertEqual(self.backups(), [])
 
         body = self.apply_switch(preview)
-        self.assertIn("choose Install for ibasebcast/ha-alarmdotcom to download and install its files", body)
-        self.assertEqual(self.calls, ["stop", "start"])
+        self.assertIn("For alarmdotcom, open one of the repositories in the list below and choose Install", body)
+        self.assertIn("<strong>Ownership missing</strong>", body)
+        self.assertIn("Choose one of the repositories below and select Install in Marketplace.", body)
+        for repo_id in ("100", "200"):
+            self.assertIn(f'href="/marketplace/repository/{repo_id}" target="_blank" rel="noopener noreferrer"', body)
+        self.assertEqual(self.calls, ["pause-marketplace", "resume-marketplace"])
         self.assertEqual([path.read_bytes() for path in self.backups()], [original])
         self.assertEqual([path.read_bytes() for path in self.common_backups()], [self.common_original])
         actual = json.loads(self.path.read_bytes())["data"]
@@ -425,6 +450,7 @@ class BrowserRepairTests(unittest.TestCase):
         self.path.write_text(json.dumps(self.document), encoding="utf-8")
         preview, body = self.preview_switch()
         self.assertIn("<strong>Update</strong>", body)
+        self.assertIn("stays registered as installed", body)
         self.assertIn("<code>third/alarm</code>", body)
         self.assertNotIn("custom_repositories", body)
 
@@ -473,7 +499,7 @@ class BrowserRepairTests(unittest.TestCase):
         self.assertEqual(self.calls, [])
         self.assertEqual(self.backups(), [])
 
-    def test_switch_rejects_related_changes_before_stopping_core(self):
+    def test_switch_rejects_related_changes_before_pausing_marketplace(self):
         preview, _ = self.preview_switch()
         self.document["data"]["100"]["version_installed"] = "changed"
         self.path.write_text(json.dumps(self.document), encoding="utf-8")
@@ -481,7 +507,7 @@ class BrowserRepairTests(unittest.TestCase):
         self.assertEqual(self.calls, [])
         self.assertEqual(self.backups(), [])
 
-    def test_switch_does_not_start_core_if_unavailable_before_apply(self):
+    def test_switch_leaves_core_untouched_if_unavailable_before_apply(self):
         preview, _ = self.preview_switch()
         with patch.object(app, "marketplace_catalog", side_effect=ValueError("Core is offline.")):
             self.assertIn("Core is offline", self.apply_switch(preview))
@@ -496,27 +522,27 @@ class BrowserRepairTests(unittest.TestCase):
         self.assertEqual(self.calls, [])
         self.assertEqual(self.common.read_bytes(), self.common_original)
 
-    def test_switch_restarts_core_when_related_data_changes_during_shutdown(self):
+    def test_switch_resumes_marketplace_when_related_data_changes_while_stopping(self):
         preview, _ = self.preview_switch()
 
-        def stop_and_change(action):
-            self.calls.append(action)
-            if action == "stop":
+        def pause_and_change(entry_id, *, enabled):
+            self.set_marketplace_enabled(entry_id, enabled=enabled)
+            if not enabled:
                 self.common.write_bytes(self.common_original.replace(b'"999"', b'"999","100"'))
 
-        with patch.object(app, "supervisor", side_effect=stop_and_change):
-            self.assertIn("changed during shutdown", self.apply_switch(preview))
-        self.assertEqual(self.calls, ["stop", "start"])
+        with patch.object(app, "set_marketplace_enabled", side_effect=pause_and_change):
+            self.assertIn("changed while Marketplace was stopping", self.apply_switch(preview))
+        self.assertEqual(self.calls, ["pause-marketplace", "resume-marketplace"])
         self.assertEqual(self.path.read_bytes(), self.original)
         self.assertEqual(self.backups(), [])
 
-    def test_switch_preserves_unrelated_changes_during_shutdown(self):
+    def test_switch_preserves_unrelated_changes_while_marketplace_stops(self):
         self.custom_catalog_ids.add("100")
         preview, _ = self.preview_switch()
 
-        def stop_and_change(action):
-            self.calls.append(action)
-            if action == "stop":
+        def pause_and_change(entry_id, *, enabled):
+            self.set_marketplace_enabled(entry_id, enabled=enabled)
+            if not enabled:
                 self.common.write_bytes(self.common_original.replace(b'"999"', b'"999","888"'))
                 self.document["data"]["100"]["last_fetched"] = 123456.0
                 self.document["data"]["200"]["downloads"] = 42
@@ -525,14 +551,14 @@ class BrowserRepairTests(unittest.TestCase):
                 }
                 self.path.write_text(json.dumps(self.document), encoding="utf-8")
 
-        with patch.object(app, "supervisor", side_effect=stop_and_change):
+        with patch.object(app, "set_marketplace_enabled", side_effect=pause_and_change):
             self.assertIn("Switch preparation complete", self.apply_switch(preview))
         self.assertCountEqual(json.loads(self.common.read_bytes())["data"]["custom_repositories"], ["999", "888", "100"])
         actual = json.loads(self.path.read_bytes())["data"]
         self.assertEqual(actual["300"], self.document["data"]["300"])
         self.assertEqual(actual["100"]["last_fetched"], 123456.0)
         self.assertEqual(actual["200"]["downloads"], 42)
-        self.assertEqual(self.calls, ["stop", "start"])
+        self.assertEqual(self.calls, ["pause-marketplace", "resume-marketplace"])
 
     def test_batch_rolls_back_custom_registrations_if_repository_write_fails(self):
         self.add_integration("second", conflict=True)
@@ -551,7 +577,7 @@ class BrowserRepairTests(unittest.TestCase):
             body = self.apply_switch(preview)
         self.assertIn("Simulated repository write failure", body)
         self.assertIn("original custom repository registrations were restored", body)
-        self.assertEqual(self.calls, ["stop", "start"])
+        self.assertEqual(self.calls, ["pause-marketplace", "resume-marketplace"])
         self.assertEqual(self.path.read_bytes(), original)
         self.assertEqual(self.common.read_bytes(), self.common_original)
         self.assertEqual([path.read_bytes() for path in self.backups()], [original])
@@ -566,29 +592,42 @@ class BrowserRepairTests(unittest.TestCase):
         self.assertEqual(self.calls, [])
         self.assertEqual(self.backups(), [])
 
-    def test_switch_handles_core_stop_and_start_errors(self):
-        for failing_action in ("stop", "start"):
-            with self.subTest(failing_action=failing_action):
+    def test_switch_handles_marketplace_pause_and_resume_errors(self):
+        for failing_enable in (False, True):
+            with self.subTest(failing_enable=failing_enable):
                 self.calls.clear()
                 preview, _ = self.preview_switch()
 
-                def fail_core(action):
-                    self.calls.append(action)
-                    if action == failing_action:
-                        raise ValueError(f"Simulated failure to {action} Core")
+                def fail_marketplace(entry_id, *, enabled):
+                    self.set_marketplace_enabled(entry_id, enabled=enabled)
+                    if enabled == failing_enable:
+                        raise ValueError("Simulated Marketplace failure")
 
-                with patch.object(app, "supervisor", side_effect=fail_core):
+                with patch.object(app, "set_marketplace_enabled", side_effect=fail_marketplace):
                     body = self.apply_switch(preview)
-                self.assertEqual(self.calls, ["stop", "start"])
-                self.assertIn(f"Simulated failure to {failing_action} Core", body)
-                if failing_action == "stop":
+                self.assertEqual(self.calls, ["pause-marketplace", "resume-marketplace"])
+                self.assertIn("Simulated Marketplace failure", body)
+                self.assertFalse(self.recovery.exists())
+                if not failing_enable:
                     self.assertEqual(self.path.read_bytes(), self.original)
-                    self.assertFalse(self.recovery.exists())
+                    self.assertFalse(self.marketplace_recovery.exists())
                     self.assertEqual(self.backups(), [])
                 else:
                     self.assertNotIn("installed", json.loads(self.path.read_bytes())["data"]["100"])
-                    self.assertTrue(self.recovery.exists())
-                    self.assertIn("Core restart is pending", body)
+                    self.assertTrue(self.marketplace_recovery.exists())
+                    self.assertIn("Marketplace could not be started again", body)
+                    status, blocked = self.request_batch({"alarmdotcom": app.ALARM_DOT_COM_REPOS[1]})
+                    self.assertEqual(status, 400)
+                    self.assertIn("Marketplace recovery is pending", blocked)
+
+    def test_switch_leaves_marketplace_untouched_if_it_was_already_disabled(self):
+        preview, _ = self.preview_switch()
+        with patch.object(app, "active_marketplace_entry", side_effect=ValueError("Enable Marketplace before applying.")):
+            self.assertIn("Enable Marketplace before applying", self.apply_switch(preview))
+        self.assertEqual(self.calls, [])
+        self.assertFalse(self.marketplace_recovery.exists())
+        self.assertEqual(self.backups(), [])
+        self.assertEqual(self.path.read_bytes(), self.original)
 
     def test_batch_saves_two_domains_once_and_preserves_an_unselected_domain(self):
         manifest = self.add_integration("second", conflict=True)
@@ -609,7 +648,8 @@ class BrowserRepairTests(unittest.TestCase):
         with patch.object(app, "marketplace_catalog", wraps=self.catalog) as catalog:
             preview, body = self.preview_batch(choices)
             self.assertIn("2 integrations selected", body)
-            self.assertIn("<strong>Update</strong> for <code>new/second</code>", body)
+            self.assertIn("Open it in Marketplace and choose <strong>Update</strong>", body)
+            self.assertIn('href="/marketplace/repository/400"', body)
             self.assertIn("<strong>Install</strong>", body)
             self.assertIn("ID <code>100</code>", body)
             self.assertIn("ID <code>300</code>", body)
@@ -620,10 +660,10 @@ class BrowserRepairTests(unittest.TestCase):
             self.assertEqual(self.backups(), [])
             body = self.apply_switch(preview)
         self.assertEqual(catalog.call_count, 2)
-        self.assertEqual(self.calls, ["stop", "start"])
+        self.assertEqual(self.calls, ["pause-marketplace", "resume-marketplace"])
         self.assertIn("Switch preparation complete for 2 integrations", body)
         self.assertIn("choose Update for new/second", body)
-        self.assertIn(f"choose Install for {app.ALARM_DOT_COM_REPOS[1]}", body)
+        self.assertIn("For alarmdotcom, open one of the repositories in the list below and choose Install", body)
         self.assertEqual([path.read_bytes() for path in self.backups()], [original])
         self.assertEqual([path.read_bytes() for path in self.common_backups()], [self.common_original])
         actual = json.loads(self.path.read_bytes())["data"]
@@ -651,20 +691,20 @@ class BrowserRepairTests(unittest.TestCase):
         self.assertEqual(self.backups(), [])
         self.assertEqual(self.common_backups(), [])
 
-    def test_batch_aborts_if_one_manifest_changes_during_shutdown(self):
+    def test_batch_aborts_if_one_manifest_changes_while_marketplace_stops(self):
         manifest = self.add_integration("second")
         self.custom_catalog_ids.add("100")
         original = self.path.read_bytes()
         preview, _ = self.preview_batch({"alarmdotcom": app.ALARM_DOT_COM_REPOS[1], "second": "new/second"})
 
-        def stop_and_change(action):
-            self.calls.append(action)
-            if action == "stop":
+        def pause_and_change(entry_id, *, enabled):
+            self.set_marketplace_enabled(entry_id, enabled=enabled)
+            if not enabled:
                 manifest.write_text('{"domain":"second","version":"2.0"}', encoding="utf-8")
 
-        with patch.object(app, "supervisor", side_effect=stop_and_change):
-            self.assertIn("changed during shutdown", self.apply_switch(preview))
-        self.assertEqual(self.calls, ["stop", "start"])
+        with patch.object(app, "set_marketplace_enabled", side_effect=pause_and_change):
+            self.assertIn("changed while Marketplace was stopping", self.apply_switch(preview))
+        self.assertEqual(self.calls, ["pause-marketplace", "resume-marketplace"])
         self.assertEqual(self.path.read_bytes(), original)
         self.assertEqual(self.common.read_bytes(), self.common_original)
         self.assertEqual(self.backups(), [])
@@ -691,14 +731,14 @@ class BrowserRepairTests(unittest.TestCase):
         stopped = Event()
         release = Event()
 
-        def slow_stop(action):
-            self.calls.append(action)
-            if action == "stop":
+        def slow_pause(entry_id, *, enabled):
+            self.set_marketplace_enabled(entry_id, enabled=enabled)
+            if not enabled:
                 stopped.set()
                 if not release.wait(2):
                     raise ValueError("Test could not resume the stop request")
 
-        with patch.object(app, "supervisor", side_effect=slow_stop):
+        with patch.object(app, "set_marketplace_enabled", side_effect=slow_pause):
             try:
                 self.assertEqual(
                     self.request(action="apply", csrf=self.state.csrf, preview=preview, backup="yes")[0], 202,
@@ -709,7 +749,7 @@ class BrowserRepairTests(unittest.TestCase):
                     self.assertEqual(response.headers.get_content_type(), "application/json")
                     self.assertEqual(response.headers["Cache-Control"], "no-store")
                     self.assertEqual(json.load(response), {
-                        "busy": True, "notice": "Preparing the switch and restarting Core.",
+                        "busy": True, "notice": "Pausing Marketplace to update its metadata.",
                     })
                 _, busy_page = self.request()
                 self.assertIn('id="repair-progress"', busy_page)
@@ -717,7 +757,7 @@ class BrowserRepairTests(unittest.TestCase):
             finally:
                 release.set()
                 self.wait_for_repair()
-        self.assertEqual(self.calls, ["stop", "start"])
+        self.assertEqual(self.calls, ["pause-marketplace", "resume-marketplace"])
         self.assertEqual(len(self.backups()), 1)
         with urlopen(self.url + "status", timeout=2) as response:
             status = json.load(response)
@@ -729,11 +769,15 @@ class BrowserRepairTests(unittest.TestCase):
         with patch.object(app, "INGRESS_PEER", "172.30.32.2"):
             self.assertEqual(self.raw_request("/status")[0], 403)
 
-    def test_automatic_batch_installs_after_core_starts_and_restarts_once(self):
+    def test_automatic_batch_installs_after_marketplace_resumes_and_restarts_core_once(self):
         self.add_integration("second")
         preview, page = self.preview_batch({"alarmdotcom": app.ALARM_DOT_COM_REPOS[1], "second": "new/second"})
-        self.assertIn('name="automatic" value="yes"', page)
-        self.assertIn("Core restarts once more", page)
+        self.assertIn('name="automatic" value="yes" aria-describedby="install-mode-help"', page)
+        self.assertIn("Automatically install the selected repositories after switching", page)
+        self.assertIn("If unchecked, use the Marketplace links in the results", page)
+        self.assertIn("If checked, sign in to Home Assistant in a new tab", page)
+        self.assertIn("no repository will be registered as installed", page)
+        self.assertIn("Core restarts only if Marketplace reports", page)
         origin = "https://home.example:8443"
         headers = {"Origin": "null", "X-Ingress-Path": "/api/hassio_ingress/test_token",
                    "X-Forwarded-Host": "internal.home:8123", "X-Remote-User-Id": "admin"}
@@ -801,7 +845,7 @@ class BrowserRepairTests(unittest.TestCase):
             self.assertEqual(self.raw_request(callback, **headers)[0], 400)
 
         self.assertEqual(self.calls, [
-            "info", "/auth/token", "admission", "stop", "start", "info",
+            "info", "/auth/token", "admission", "pause-marketplace", "resume-marketplace",
             "install 200", "install 400", "/auth/revoke", "restart",
         ])
         body = self.request()[1]
@@ -811,6 +855,33 @@ class BrowserRepairTests(unittest.TestCase):
         self.assertNotIn("fixture-access", body)
         self.assertNotIn('id="repair-progress"', body)
         self.assertFalse(self.recovery.exists())
+
+    def test_automatic_install_does_not_restart_core_without_a_pending_restart(self):
+        preview, _ = self.preview_switch()
+        headers = {"Origin": "https://home.example", "X-Ingress-Path": "/api/hassio_ingress/test"}
+        self.assertEqual(self.oauth_start(preview, **headers)[0], 200)
+        state = self.state.authorization.state
+
+        def supervisor(action, *, method):
+            self.assertEqual((action, method), ("info", "GET"))
+            return {"ip_address": "172.30.32.1", "port": 8123, "ssl": False}
+
+        with (
+            patch.object(app, "supervisor", side_effect=supervisor) as api,
+            patch.object(app, "install_socket", return_value=nullcontext()),
+            patch.object(app, "install_targets", return_value=(("Target installed.",), False)) as install,
+            patch("marketplace_repair.installation.auth_post", side_effect=(
+                b'{"access_token":"temporary","refresh_token":"refresh"}', b"",
+            )),
+        ):
+            self.assertEqual(self.raw_request(f"/oauth-callback?code=example&state={state}")[0], 303)
+            self.wait_for_repair()
+        api.assert_called_once_with("info", method="GET")
+        install.assert_called_once()
+        self.assertEqual(self.calls, ["pause-marketplace", "resume-marketplace"])
+        self.assertFalse(self.recovery.exists())
+        self.assertFalse(self.marketplace_recovery.exists())
+        self.assertIn("Target installed.", self.request()[1])
 
     def test_automatic_requires_real_ingress_and_valid_callback(self):
         preview, _ = self.preview_switch()
@@ -861,7 +932,7 @@ class BrowserRepairTests(unittest.TestCase):
         self.assertEqual(self.path.read_bytes(), self.original)
         self.assertEqual(self.backups(), [])
 
-    def test_alarm_preset_preview_confirmation_stops_repairs_and_starts_core(self):
+    def test_alarm_preset_preview_confirmation_pauses_and_resumes_marketplace(self):
         preview = self.preview()
         self.assertEqual(self.calls, [])
         self.assertEqual(self.path.read_bytes(), self.original)
@@ -869,7 +940,7 @@ class BrowserRepairTests(unittest.TestCase):
         self.assertEqual(status, 202)
         self.assertIn("Repair started", body)
         self.wait_for_repair()
-        self.assertEqual(self.calls, ["stop", "start"])
+        self.assertEqual(self.calls, ["pause-marketplace", "resume-marketplace"])
         self.assertEqual([path.read_bytes() for path in self.backups()], [self.original])
         self.assertEqual(self.registry.read_bytes(), b"unchanged registry")
         self.assertFalse(self.recovery.exists())
@@ -893,7 +964,7 @@ class BrowserRepairTests(unittest.TestCase):
         self.assertEqual(self.request(action="apply", csrf=self.state.csrf, preview=preview, backup="yes")[0], 202)
         self.wait_for_repair()
 
-        self.assertEqual(self.calls, ["stop", "start", "stop", "start"])
+        self.assertEqual(self.calls, ["pause-marketplace", "resume-marketplace"] * 2)
         self.assertEqual(self.backup.read_bytes(), b"legacy backup")
         self.assertCountEqual([path.read_bytes() for path in self.backups()], [self.original, installed])
         self.assertNotIn("installed", json.loads(self.path.read_bytes())["data"]["200"])
@@ -909,19 +980,19 @@ class BrowserRepairTests(unittest.TestCase):
         self.assertEqual(self.calls, [])
         self.assertEqual(self.backups(), [])
 
-    def test_storage_change_during_shutdown_still_starts_core(self):
-        def stop_and_change(action):
-            self.calls.append(action)
-            if action == "stop":
+    def test_manual_repair_resumes_marketplace_if_storage_changes_while_stopping(self):
+        def pause_and_change(entry_id, *, enabled):
+            self.set_marketplace_enabled(entry_id, enabled=enabled)
+            if not enabled:
                 self.document["data"]["200"]["installed"] = True
                 self.path.write_text(json.dumps(self.document), encoding="utf-8")
 
-        with patch.object(app, "supervisor", side_effect=stop_and_change):
+        with patch.object(app, "set_marketplace_enabled", side_effect=pause_and_change):
             preview = self.preview()
             self.request(action="apply", csrf=self.state.csrf, preview=preview, backup="yes")
             self.wait_for_repair()
-        self.assertEqual(self.calls, ["stop", "start"])
-        self.assertIn("conflict changed during shutdown", self.request()[1])
+        self.assertEqual(self.calls, ["pause-marketplace", "resume-marketplace"])
+        self.assertIn("conflict changed while Marketplace was stopping", self.request()[1])
         self.assertEqual(self.backups(), [])
         self.assertEqual(json.loads(self.path.read_bytes()), self.document)
 
@@ -931,3 +1002,12 @@ class BrowserRepairTests(unittest.TestCase):
         self.assertEqual(self.calls, ["start"])
         self.assertFalse(self.recovery.exists())
         self.assertIn("interrupted repair", self.request()[1])
+
+    def test_app_restart_recovers_the_paused_marketplace_entry(self):
+        self.marketplace_recovery.write_text("marketplace-entry", encoding="utf-8")
+        self.state.resume_marketplace()
+        self.assertEqual(self.calls, ["resume-marketplace"])
+        self.assertFalse(self.marketplace_recovery.exists())
+        self.assertFalse(self.recovery.exists())
+        self.assertIn("Marketplace was started after an interrupted repair", self.request()[1])
+        self.assertEqual(self.path.read_bytes(), self.original)

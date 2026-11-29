@@ -24,8 +24,8 @@ Automated tests also cover simulated Core restarts and repository switches. Make
 1. Make a full Home Assistant backup. Use **Add Alarm.com to Marketplace** to open the maintained listing and add it if prompted. For another integration, use **Settings → Marketplace → Add from link** to add its replacement.
 2. Use **Add the repair app repository** and confirm **Add**. Then use **Open the repair app** and choose **Install → Start → Open Web UI**. You can also find it under **Settings → Apps → Install app**.
 3. Under **Switch integration repositories**, select a target for each integration you want to switch, then choose **Preview changes**. Review the batch, the ownership fields, and any custom registrations the app will save. When the detected group includes `ibasebcast/ha-alarmdotcom`, it appears first as **Alarm.com**. The **Manual repository repair** form is below the list.
-4. Select the optional checkbox to have Marketplace download and install the targets automatically. Confirm your backup and choose **Apply changes**. If prompted, choose **Continue to Home Assistant** and sign in in the new tab with the administrator account that opened the app and has accepted Marketplace's warning. Core stops and starts for the metadata switch, then restarts once more if the installed integrations require it.
-5. Reopen the app to see the result for each target. To finish an installation manually, choose **Install** or **Update** on the target in Marketplace. If a custom repository is missing, add it through **Settings → Marketplace → Add from link**. Verify your existing devices and automations.
+4. Select **Automatically install the selected repositories after switching** to download and install those repositories. Confirm your backup and choose **Apply changes**. If prompted, sign in to Home Assistant as the administrator who opened the app and accepted Marketplace's warning. Core keeps running while the app pauses and resumes Marketplace. After automatic installation, the app restarts Core once if Marketplace confirms a restart is required.
+5. To finish manually, leave the checkbox unchecked and use **Open in Marketplace** in the results. If the group has no registered owner, choose one repository and select **Install**. If the selected repository is still registered as installed, choose **Update** for that repository. If a custom repository is missing, use **Add from link**. Verify your existing devices and automations.
 
 The app runs on Home Assistant OS (64-bit ARM and x86-64). Supervisor builds it on your device and it includes Python. You can stop or uninstall the repair app after verification.
 
@@ -93,7 +93,7 @@ If Core stays offline after the app runs, use the Home Assistant OS machine cons
 
 ## Development
 
-Run the tests with `python3 -m unittest -v`. They use temporary configuration directories and a local HTTP server in place of Supervisor.
+Run the tests with `python3 -m unittest -v`. They use temporary configuration directories and simulated responses from Home Assistant and Supervisor.
 
 ## License
 

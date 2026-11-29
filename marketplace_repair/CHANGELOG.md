@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.15
+
+- Link detected repositories to their Marketplace pages and clarify what to do after an automatic or manual switch.
+
+## 0.1.14
+
+- Let automatic installs wait for the Marketplace response using the installation deadline after connecting to Core.
+
+## 0.1.13
+
+- Pause and resume the Marketplace integration for Web UI repairs while Home Assistant Core keeps running.
+- Restore an interrupted Marketplace pause when the repair app starts again. Restart Core after automatic installation only when required.
+
 ## 0.1.12
 
 - Accept hyphens in integration domains, matching Home Assistant Marketplace.
