@@ -1,5 +1,5 @@
 name: Marketplace Repository Repair
-version: "0.1.2"
+version: "0.1.12"
 slug: marketplace_repair
 description: Clear a Marketplace repository conflict while preserving your integration setup.
 url: https://github.com/ibasebcast/marketplace-repository-repair
@@ -13,6 +13,7 @@ init: true
 ingress: true
 ingress_port: 8099
 panel_admin: true
+homeassistant_api: true
 hassio_api: true
 hassio_role: homeassistant
 map:

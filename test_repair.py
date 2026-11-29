@@ -84,6 +84,26 @@ class RepairTests(unittest.TestCase):
         self.assertEqual(self.store.read_bytes(), original)
         self.assertEqual(self.backups(), [])
 
+    def test_preview_accepts_a_hyphenated_domain_and_rejects_path_separators(self):
+        domain = "hacs-minerstat"
+        folder = self.manifest.parent.with_name(domain)
+        folder.mkdir()
+        (folder / "manifest.json").write_text(json.dumps({"domain": domain}), encoding="utf-8")
+        for domain in ("hacs-minerstat", "../hacs-minerstat", "nested/hacs-minerstat", r"nested\hacs-minerstat"):
+            with self.subTest(domain=domain):
+                for key in ("1000", "2000"):
+                    self.document["data"][key]["domain"] = domain
+                original = self.write_store()
+                result = self.invoke()
+                if domain == "hacs-minerstat":
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn(f"Integration: {domain}", result.stdout)
+                else:
+                    self.assertEqual(result.returncode, 1, result.stdout)
+                    self.assertIn("same integration domain", result.stderr)
+                self.assertEqual(self.store.read_bytes(), original)
+                self.assertEqual(self.backups(), [])
+
     def test_apply_clears_one_owner_and_preserves_other_data(self):
         original = self.write_store()
         manifest = self.manifest.read_bytes()
@@ -182,6 +202,20 @@ class RepairTests(unittest.TestCase):
             self.fail("Cancellation should never run the Supervisor CLI")
 
         self.assertEqual(self.guided("", cli), 0)
+        self.assertEqual(self.store.read_bytes(), original)
+        self.assertEqual(self.backups(), [])
+
+    def test_repairs_refuse_the_storage_lock_before_stopping_core_or_writing(self):
+        original = self.write_store()
+
+        def cli(*args, **kwargs):
+            self.fail("A concurrent repair must not call the Supervisor CLI")
+
+        with repair.lock_storage(self.store):
+            self.assertEqual(self.guided("REPAIR", cli), 1)
+            result = self.invoke("--apply", "--core-stopped")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Another Marketplace repair is in progress", result.stderr)
         self.assertEqual(self.store.read_bytes(), original)
         self.assertEqual(self.backups(), [])
 

@@ -2,6 +2,7 @@
 """Repair a Home Assistant Marketplace integration repository conflict offline."""
 
 import argparse
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import fcntl
 import json
@@ -17,7 +18,8 @@ from tempfile import NamedTemporaryFile
 STORE_KEY = "marketplace.repositories"
 INSTALL_FIELDS = ("installed", "installed_commit", "version_installed")
 REPOSITORY_NAME = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
-INTEGRATION_DOMAIN = re.compile(r"[a-z0-9_]+")
+# Marketplace accepts hyphenated integration domains.
+INTEGRATION_DOMAIN = re.compile(r"[a-z0-9_-]+")
 ALARM_DOT_COM_REPOS = ("pyalarmdotcom/alarmdotcom", "ibasebcast/ha-alarmdotcom")
 
 
@@ -96,14 +98,24 @@ def prepare_repair(raw, config, old_repo, new_repo):
     return domain, updated.encode("utf-8"), new.get("installed", False)
 
 
-def save_repair(path, original, updated):
-    """Save the original bytes, then atomically replace the Marketplace file."""
-    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+@contextmanager
+def lock_storage(path):
+    """Share the storage lock with the browser app and other CLI repairs."""
+    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        fcntl.flock(directory, fcntl.LOCK_EX)
-        return write_repair(path, original, updated)
+        try:
+            fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise ValueError("Another Marketplace repair is in progress.") from error
+        yield
     finally:
         os.close(directory)
+
+
+def save_repair(path, original, updated):
+    """Save the original bytes, then atomically replace the Marketplace file."""
+    with lock_storage(path):
+        return write_repair(path, original, updated)
 
 
 def write_repair(path, original, updated):
@@ -157,22 +169,22 @@ def guided_repair(path, args, plan):
         print("Cancelled. No files were changed.")
         return 0
 
-    try:
-        subprocess.run(["ha", "core", "stop"], check=True)
-        # Core can flush Marketplace storage during shutdown. Read it again
-        # and check that the same repair is still appropriate before writing.
-        original, current = read_repair(path, args)
-        if (current[0], current[2]) != (plan[0], plan[2]) or current[1] is None:
-            raise ValueError("The proposed change no longer matches the preview. Run the tool again.")
-        backup = save_repair(path, original, current[1])
-        print(f"Repair applied. Original Marketplace metadata saved to {backup}", flush=True)
-    finally:
+    with lock_storage(path):
         try:
-            subprocess.run(["ha", "core", "start"], check=True)
-        except (OSError, subprocess.CalledProcessError):
-            print("Automatic start failed. Run 'ha core start' to bring Home Assistant back online.",
-                  file=sys.stderr)
-            raise
+            subprocess.run(["ha", "core", "stop"], check=True)
+            # Core can flush Marketplace storage during shutdown.
+            original, current = read_repair(path, args)
+            if (current[0], current[2]) != (plan[0], plan[2]) or current[1] is None:
+                raise ValueError("The proposed change no longer matches the preview. Run the tool again.")
+            backup = write_repair(path, original, current[1])
+            print(f"Repair applied. Original Marketplace metadata saved to {backup}", flush=True)
+        finally:
+            try:
+                subprocess.run(["ha", "core", "start"], check=True)
+            except (OSError, subprocess.CalledProcessError):
+                print("Automatic start failed. Run 'ha core start' to bring Home Assistant back online.",
+                      file=sys.stderr)
+                raise
     return 0
 
 

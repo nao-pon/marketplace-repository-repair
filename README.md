@@ -23,10 +23,13 @@ Automated tests also cover simulated Core restarts and repository switches. Make
 
 1. Make a full Home Assistant backup. Use **Add Alarm.com to Marketplace** to open the maintained listing and add it if prompted. For another integration, use **Settings → Marketplace → Add from link** to add its replacement.
 2. Use **Add the repair app repository** and confirm **Add**. Then use **Open the repair app** and choose **Install → Start → Open Web UI**. You can also find it under **Settings → Apps → Install app**.
-3. Pick **Preview switch to maintained Alarm.com** or **Preview switch to original Alarm.com**. For another integration, expand **Repair another integration** and enter both repository names. Review the change, confirm that you have a backup, and choose **Repair and restart Home Assistant**.
-4. Home Assistant may briefly disconnect. Once it is back, reopen the app to see the result, then open Marketplace and choose **Install** or **Update** on the replacement. Verify your existing devices and automations.
+3. Under **Switch integration repositories**, select a target for each integration you want to switch, then choose **Preview changes**. Review the batch, the ownership fields, and any custom registrations the app will save. When the detected group includes `ibasebcast/ha-alarmdotcom`, it appears first as **Alarm.com**. The **Manual repository repair** form is below the list.
+4. Select the optional checkbox to have Marketplace download and install the targets automatically. Confirm your backup and choose **Apply changes**. If prompted, choose **Continue to Home Assistant** and sign in in the new tab with the administrator account that opened the app and has accepted Marketplace's warning. Core stops and starts for the metadata switch, then restarts once more if the installed integrations require it.
+5. Reopen the app to see the result for each target. To finish an installation manually, choose **Install** or **Update** on the target in Marketplace. If a custom repository is missing, add it through **Settings → Marketplace → Add from link**. Verify your existing devices and automations.
 
 The app runs on Home Assistant OS (64-bit ARM and x86-64). Supervisor builds it on your device and it includes Python. You can stop or uninstall the repair app after verification.
+
+The web interface follows the language saved in your Home Assistant profile. Japanese and English are available, and other profile languages use English. If the profile language is unavailable, the app uses your browser language and offers **日本語** and **English** links at the top. See the [app changelog](marketplace_repair/CHANGELOG.md) for version history.
 
 ## Guided repair from SSH on Home Assistant OS
 
@@ -82,7 +85,7 @@ For the Alarm.com migration, the repository arguments are `--from pyalarmdotcom/
 
 ## Roll back
 
-Before installing or updating the replacement, you can restore the original metadata. With Core stopped, copy the contents of the specific `.storage/marketplace.repositories.before-repository-repair-…` file shown in the repair result over `.storage/marketplace.repositories`, then start Core. This restores the full Marketplace metadata snapshot, including other repositories' state at the time of that repair.
+Before installing or updating the replacement, you can restore the original metadata. With Core stopped, copy the contents of the specific `.storage/marketplace.repositories.before-repository-repair-…` file shown in the repair result over `.storage/marketplace.repositories`. If the result also lists a `marketplace.common` backup, restore it to `.storage/marketplace.common` before starting Core. This restores the full Marketplace metadata snapshots, including other repositories' state at the time of that repair.
 
 After installing or updating, use the full Home Assistant backup to also restore integration files and any configuration or registry changes made during setup. Each repair creates a separate timestamped metadata backup, including when switching back. Older backups, including the file from version 0.1.1, are kept.
 

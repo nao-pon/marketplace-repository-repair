@@ -1,3 +1,3 @@
 # Marketplace Repository Repair
 
-Clear a Marketplace repository ownership conflict from the Home Assistant OS browser. Includes a preset for Alarm.com and a guided form for other integrations. See the **Documentation** tab for setup, verification, and recovery.
+Switch one or more integration repositories from the Home Assistant OS browser. Preview ownership changes, retain custom repositories, and optionally install the selected versions through Marketplace. The web interface is available in English and Japanese. See the **Documentation** tab for setup, verification, and recovery.
